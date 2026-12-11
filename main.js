@@ -224,6 +224,7 @@
         GL_storyDebounce: null,
         GL_routeTimer: null,
         GL_routeWatchdog: null,
+        GL_waitingForVisible: false,
         GL_dialogTimer: null,
         GL_profileTimer: null,
         GL_reelsTimer: null,
@@ -259,6 +260,16 @@
      */
     const postContexts = new WeakMap();
 
+    /**
+     * observedSlides
+     * @description Elements currently registered on the shared resource observer.
+     *              Instagram can unmount a post while it is off-screen; the observer
+     *              then never fires a callback for it (its intersection state does
+     *              not change), so it would stay observed, and retained, until the
+     *              next route change. pruneDetachedSlides() releases those elements.
+     */
+    const observedSlides = new Set();
+
     // Work queued by the page observer, flushed once per tick.
     const pageQueue = {
         posts: false,
@@ -280,6 +291,7 @@
 
         getTranslationText(state.lang).then((res) => {
             state.locale[state.lang] = res;
+            translationCache = null;
             repaintingTranslations();
             registerMenuCommand();
             checkingScriptUpdate(300);
@@ -316,6 +328,30 @@
     function scheduleRouteCheck(delay = 0, attempt = 0) {
         clearTimeout(state.GL_routeTimer);
         state.GL_routeTimer = setTimeout(() => handleRouteChange(attempt), delay);
+    }
+
+    /**
+     * scheduleRouteCheckWhenVisible
+     * @description Run a fresh route check the next time the tab becomes visible,
+     *              instead of polling while it is hidden (e.g. a tab restored in the
+     *              background at browser startup, where Instagram may keep its splash
+     *              screen up for a long time). Registers at most one listener.
+     *
+     * @return {void}
+     */
+    function scheduleRouteCheckWhenVisible() {
+        if (state.GL_waitingForVisible) return;
+        state.GL_waitingForVisible = true;
+
+        const onVisible = () => {
+            if (document.hidden) return;
+
+            document.removeEventListener('visibilitychange', onVisible);
+            state.GL_waitingForVisible = false;
+            scheduleRouteCheck();
+        };
+
+        document.addEventListener('visibilitychange', onVisible);
     }
 
     /**
@@ -375,9 +411,17 @@
      */
     function handleRouteChange(attempt) {
         // page still loading: check again shortly
+        // Bounded like the retry at the end of this function; a hidden tab (or one
+        // that ran out of retries) waits for the tab to become visible instead.
         if ($('div#splash-screen').length > 0 && !$('div#splash-screen').is(':hidden')) {
             state.pageLoaded = false;
-            scheduleRouteCheck(checkInterval, attempt + 1);
+
+            if (!document.hidden && attempt < ROUTE_MAX_RETRIES) {
+                scheduleRouteCheck(checkInterval, attempt + 1);
+            }
+            else {
+                scheduleRouteCheckWhenVisible();
+            }
             return;
         }
 
@@ -643,6 +687,37 @@
     function cleanupPostObservers() {
         state.resourceObserver?.disconnect();
         state.resourceObserver = null;
+        observedSlides.clear();
+    }
+
+    /**
+     * observeSlide
+     * @description Register an element on the shared resource observer, once.
+     *
+     * @param  {HTMLElement}  element
+     * @return {void}
+     */
+    function observeSlide(element) {
+        if (observedSlides.has(element)) return;
+
+        observedSlides.add(element);
+        getResourceObserver().observe(element);
+    }
+
+    /**
+     * pruneDetachedSlides
+     * @description Stop observing elements that Instagram removed from the DOM
+     *              without the shared resource observer noticing it (see observedSlides).
+     *
+     * @return {void}
+     */
+    function pruneDetachedSlides() {
+        for (const element of observedSlides) {
+            if (!element.isConnected) {
+                state.resourceObserver?.unobserve(element);
+                observedSlides.delete(element);
+            }
+        }
     }
 
     /**
@@ -658,6 +733,7 @@
             // Instagram removed this slide from the DOM: stop observing it
             if (!entry.target.isConnected) {
                 state.resourceObserver?.unobserve(entry.target);
+                observedSlides.delete(entry.target);
                 return;
             }
 
@@ -741,7 +817,6 @@
         if (!context) return;
 
         const { $mainElement, $childElement } = context;
-        const observer = getResourceObserver();
 
         let $triggeredTarget = null;
         // first onload
@@ -752,7 +827,7 @@
             // Carousel layout: observe all slide items directly
             $slides.each(function () {
                 if ($(this).find('video').length > 0 || $(this).find('img').length > 0) {
-                    observer.observe(this);
+                    observeSlide(this);
                 }
             });
         } else {
@@ -786,7 +861,7 @@
                     }
 
                     $triggeredTarget = $targetNode;
-                    observer.observe(this);
+                    observeSlide(this);
                 }
             });
         }
@@ -817,6 +892,9 @@
      */
     function runPageTick() {
         state.GL_pageTick = null;
+
+        // New content usually means Instagram unmounted older posts: release them.
+        pruneDetachedSlides();
 
         if (pageQueue.posts) {
             pageQueue.posts = false;
@@ -9435,16 +9513,21 @@
      */
     function logger(...messages) {
         var dd = new Date();
+        // Sanitize once and reuse it for console.log() too: the browser console keeps
+        // its arguments alive even with DevTools closed, so raw jQuery/DOM arguments
+        // would retain detached Instagram trees (e.g. feed posts that were unmounted).
+        const content = messages.map(sanitizeForLog);
+
         state.GL_logger.push({
             time: dd.getTime(),
-            content: messages.map(sanitizeForLog)
+            content
         });
 
         if (state.GL_logger.length > 200) {
             state.GL_logger.splice(0, state.GL_logger.length - 200);
         }
 
-        console.log(`[${dd.toISOString()}]`, ...messages);
+        console.log(`[${dd.toISOString()}]`, ...content);
     }
 
     /**
@@ -10947,12 +11030,24 @@
     }
 
     /**
+     * translationCache
+     * @description Result of translateText(). Rebuilding it sorts and joins every
+     *              translation, and _i18n() is called several times per post, so it
+     *              is built once and reset (set to null) whenever state.locale changes.
+     */
+    let translationCache = null;
+
+    /**
      * translateText
      * @description i18n translation text.
      *
      * @return {void}
      */
     function translateText() {
+        if (translationCache) {
+            return translationCache;
+        }
+
         var eLocale = {
             "en-US": {
                 "NOTICE_UPDATE_TITLE": "Wololo! New version released.",
@@ -11100,6 +11195,7 @@
             });
         }
 
+        translationCache = result;
         return result;
     }
 
@@ -11602,6 +11698,7 @@
             else {
                 getTranslationText(state.lang).then((res) => {
                     state.locale[state.lang] = res;
+                    translationCache = null;
                     repaintingTranslations();
                     registerMenuCommand();
                 }).catch((err) => {
