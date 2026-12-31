@@ -76,6 +76,7 @@
     // ??? PLEASE CHANGE SETTING WITH MENU ???
     const USER_SETTING = {
         'AUTO_RENAME': true,
+        'FORCE_JPG_EXTENSION': false,
         'MATCH_VIDEO_FILENAME_TO_THUMBNAIL': false,
         'CAPTURE_IMAGE_VIA_MEDIA_CACHE': true,
         'CHECK_FOR_UPDATE': true,
@@ -1593,7 +1594,7 @@
      * @return {?String}
      */
     function getHighlightsStoryUsername() {
-        let href = $('body > div section:visible a[href^="/"]').filter(function () {
+        let href = $visibleSections().find('a[href^="/"]').filter(function () {
             return $(this).attr('href').split('/').filter(e => e.length > 0).length === 1
         }).first().attr('href');
 
@@ -2025,7 +2026,7 @@
                     $element.append(`<div data-ih-locale-title="NEW_TAB" title="${_i18n("NEW_TAB")}" class="IG_DWHINEWTAB">${SVG.NEW_TAB}</div>`);
 
                     // Synchronously append thumbnail button if the volume slider is already present
-                    if ($('section:visible [role="slider"]').length) {
+                    if ($('section').filter(':visible').find('[role="slider"]').length) {
                         $element.append(`<div data-ih-locale-title="VIDEO_THUMBNAIL" title="${_i18n("VIDEO_THUMBNAIL")}" class="IG_DWHISTORY_THUMBNAIL">${SVG.THUMBNAIL}</div>`);
                     }
 
@@ -5851,7 +5852,7 @@
                     $firstEl.append(`<div data-ih-locale-title="NEW_TAB" title="${_i18n("NEW_TAB")}" class="IG_DWNEWTAB">${SVG.NEW_TAB}</div>`);
 
                     // Synchronously append thumbnail button if the volume slider is already present
-                    if ($('section:visible [role="slider"]').length) {
+                    if ($('section').filter(':visible').find('[role="slider"]').length) {
                         $firstEl.append(`<div data-ih-locale-title="VIDEO_THUMBNAIL" title="${_i18n("VIDEO_THUMBNAIL")}" class="IG_DWSTORY_THUMBNAIL">${SVG.THUMBNAIL}</div>`);
                     }
 
@@ -7964,6 +7965,22 @@
         $overlay.toggleClass('is-active', !!isLoading);
     }
 
+    // PERF: jQuery cannot hand ":visible" to the browser, so a selector such as
+    // 'body > div section:visible a span' is matched in JavaScript against every
+    // candidate element in the document. Resolve the few sections natively first,
+    // then search only inside them. Same visibility test as jQuery's ":visible".
+    function isElementVisible(el) {
+        return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+    }
+
+    function $visibleSections() {
+        return $(Array.from(document.getElementsByTagName('section'))
+            .filter(el => isElementVisible(el) && el.matches('body > div section')));
+    }
+
+    // PERF: last resolved progress bar, reused while it still belongs to the same user.
+    let storyProgressCache = null;
+
     /**
      * getStoryProgress
      * @description Get the story progress of the username (post several stories).
@@ -7973,7 +7990,17 @@
      */
     function getStoryProgress(username) {
         const lowerUsername = username?.toLowerCase();
-        let $header = $('body > div section:visible a[href^="/' + (username) + '"] span').filter(function () {
+        const linkSelector = 'a[href^="/' + (username) + '"]';
+
+        const cached = storyProgressCache;
+        if (cached && cached.username === username &&
+            cached.bar.parentElement === cached.header && cached.bar.children.length > 0 &&
+            isElementVisible(cached.bar) && cached.header.querySelector(linkSelector)) {
+            return $(cached.bar).children();
+        }
+
+        const $sections = $visibleSections();
+        let $header = $sections.find(linkSelector + ' span').filter(function () {
             const $this = $(this);
             return $this.children().length === 0 && $this.find('svg').length === 0 && $this.text()?.toLowerCase() === lowerUsername;
         }).parents('div:not([class]):not([style])').filter(function () {
@@ -7983,7 +8010,7 @@
         }).first();
 
         if ($header.length === 0) {
-            $header = $('body > div section:visible a[href^="/' + (username) + '"]').filter(function () {
+            $header = $sections.find(linkSelector).filter(function () {
                 return $(this).find('img').length > 0
             }).parents('div:not([class]):not([style])').filter(function () {
                 return $(this).text()?.toLowerCase() !== lowerUsername
@@ -7992,9 +8019,15 @@
             }).first();
         }
 
-        return $header.children().filter(function () {
+        const $bar = $header.children().filter(function () {
             return $(this).height() < 10
-        }).first().children();
+        }).first();
+
+        storyProgressCache = $bar.children().length > 0
+            ? { username, header: $header[0], bar: $bar[0] }
+            : null;
+
+        return $bar.children();
     }
 
     /**
@@ -8541,16 +8574,18 @@
 
         // Default detector (section layout mode)
         if ($('body > div section._ac0a').length > 0) {
-            $element = $('body > div section:visible._ac0a');
+            $element = $visibleSections().filter('._ac0a');
         }
         else {
-            $element = $('body > div section:visible > div > div[style]:not([class])');
+            $element = $visibleSections().find('> div > div[style]:not([class])');
             markContainerPositioned($element);
         }
 
         // Detector for div layout mode
         if ($element.length === 0) {
-            let $$element = $('body > div div:not([hidden]) section:visible > div div[class][style] > div[style]:not([class])');
+            let $$element = $visibleSections()
+                .filter((i, el) => el.matches('body > div div:not([hidden]) section'))
+                .find('> div div[class][style] > div[style]:not([class])');
             let nowSize = 0;
 
             $$element.each(function () {
@@ -8583,28 +8618,30 @@
 
         // Default detector (section layout mode)
         if ($('body > div section._ac0a').length > 0) {
-            $element = $('body > div section:visible._ac0a');
+            $element = $visibleSections().filter('._ac0a');
         }
         // detector (single story layout mode)
         else {
-            $element = $('body > div section:visible > div > div[style]:not([class])');
+            $element = $visibleSections().find('> div > div[style]:not([class])');
         }
 
         if ($element.length === 0) {
-            $element = $('div[id^="mount"] section > div > a[href="/"]').parent().parent().parent().find('section:visible > div > div[style]:not([class])');
+            $element = $('div[id^="mount"] section > div > a[href="/"]').parent().parent().parent().find('section').filter(':visible').find('> div > div[style]:not([class])');
         }
 
         if ($element.length === 0) {
-            $element = $('div[id^="mount"] section > div > a[href="/"]').parent().parent().parent().find('section:visible > div div[style]:not([class]) > div:not([data-visualcompletion="loading-state"])');
+            $element = $('div[id^="mount"] section > div > a[href="/"]').parent().parent().parent().find('section').filter(':visible').find('> div div[style]:not([class]) > div:not([data-visualcompletion="loading-state"])');
         }
 
         if ($element.length === 0) {
             $element = $('div[id^="mount"] section > div a[href="/"]').parents('section:visible').find('div[style]:not([class])');
         }
 
-        // Detecter for div layout mode
+        // Detector for div layout mode
         if ($element.length === 0) {
-            let $$element = $('body > div div:not([hidden]) section:visible > div div[class][style] > div[style]:not([class])');
+            let $$element = $visibleSections()
+                .filter((i, el) => el.matches('body > div div:not([hidden]) section'))
+                .find('> div div[class][style] > div[style]:not([class])');
             let nowSize = 0;
 
             $$element.each(function () {
@@ -8778,7 +8815,10 @@
                     shortcode &&
                     sourceType === 'photo';
 
-                if (USER_SETTING.USE_EXTERNAL_DOWNLOAD_MODE && !needsExifRewrite) {
+                // A forced .jpg goes through fetch() too, so triggerDownload() can relabel the blob
+                const forcesJpg = USER_SETTING.FORCE_JPG_EXTENSION && filetype === 'jpg';
+
+                if (USER_SETTING.USE_EXTERNAL_DOWNLOAD_MODE && !needsExifRewrite && !forcesJpg) {
                     GM_download({
                         url: downloadLink,
                         name: downloadName,
@@ -9258,6 +9298,11 @@
      */
     function triggerDownload(blob, filename) {
         return new Promise(resolve => {
+            // Relabel the blob so the browser keeps the forced .jpg extension (bytes are unchanged)
+            if (USER_SETTING.FORCE_JPG_EXTENSION && filename.endsWith('.jpg') && blob.type !== 'image/jpeg') {
+                blob = new Blob([blob], { type: 'image/jpeg' });
+            }
+
             const url = URL.createObjectURL(blob);
 
             if (USER_SETTING.USE_EXTERNAL_DOWNLOAD_MODE) {
@@ -9389,6 +9434,7 @@
      */
     function resolveImageFiletype(filetype, { mime, url } = {}) {
         if (filetype !== 'jpg') return filetype;
+        if (USER_SETTING.FORCE_JPG_EXTENSION) return 'jpg';
 
         /**
          * IMAGE_EXTENSIONS_BY_MIME / IMAGE_EXTENSIONS_BY_SUFFIX
@@ -11599,6 +11645,7 @@
                 "NO_CHECK_RESOURCE": "You need to select a resource to download.",
                 "NO_VID_URL": "Cannot find video URL.",
                 "SETTING": "Settings",
+                "FORCE_JPG_EXTENSION": "Always Save Images with .jpg Extension",
                 "AUTO_RENAME": "Automatically Rename Files (Right-Click to Set)",
                 "MATCH_VIDEO_FILENAME_TO_THUMBNAIL": "Match Video Filename to Its Thumbnail",
                 "RENAME_PUBLISH_DATE": "Set Renamed File Timestamp to Resource Publish Date",
@@ -11642,7 +11689,8 @@
                     "If set to false, the file name will remain unchanged.",
                     "Example: instagram_321565527_679025940443063_4318007696887450953_n.jpg"
                 ],
-                "MATCH_VIDEO_FILENAME_TO_THUMBNAIL_INTRO": "For downloaded videos (stories, highlights, reels, posts), use the video's own thumbnail original filename (the part before the file extension). The video's username is kept as a prefix and the extension is forced to match the saved file (.mp4 for the video, or .m4a for the separate audio track saved when DASH muxing fails).\n\nExample: instagram_793678102_1796531621502252_4676558487041098231_n.jpg -> instagram_793678102_1796531621502252_4676558487041098231_n.mp4\n\nTakes priority over [Automatically Rename Files] / [Set Renamed File Timestamp to Resource Publish Date] for video files, and also applies when [Prefer DASH Manifest for Higher-Quality Story/Highlight Video] downloads video and audio separately.",
+                "FORCE_JPG_EXTENSION_INTRO": "Downloaded images always get the .jpg extension, even when Instagram serves WEBP, PNG or another format. Only the file name and type label change, the image is not converted.",
+                "MATCH_VIDEO_FILENAME_TO_THUMBNAIL_INTRO": "For downloaded videos (stories, highlights, reels, posts), use the video's own thumbnail original filename (the part before the file extension). The video's username is kept as a prefix and the extension is forced to match the saved file (.mp4 for the video, or .m4a for the separate audio track saved when DASH muxing fails).\n\nExample: instagram_793678102_1796531621502252_4676558487041098231_n.jpg -> instagram_793678102_1796531621502252_4676558487041098231_n.mp4\n\nTakes priority over [Automatically Rename Files] / [Set Renamed File Timestamp to Resource Publish Date] for video files, and also applies when [Prefer DASH Manifest for Higher-Quality Video] downloads video and audio separately.",
                 "RENAME_PUBLISH_DATE_INTRO": "Sets the timestamp in the file rename format to the resource publish date (browser time zone).\n\nThis feature only works when [Automatically Rename Files] is set to TRUE.",
                 "RENAME_LOCATE_DATE_INTRO": "Modify the renamed file timestamp date format to the browser's local time, and format it to your preferred regional date format.\n\nThis feature only works when [Automatically Rename Files] is set to TRUE.",
                 "DISABLE_VIDEO_LOOPING_INTRO": "Disable video auto-looping in Reels and posts.",
